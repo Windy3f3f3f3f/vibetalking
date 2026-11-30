@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 VibeTalking —— 一个 Tauri 2 写的菜单栏 push-to-talk 听写工具,支持 macOS + Windows。按住全局快捷键(macOS 是 Fn,Windows 是右 Alt)说话,松开后转写(默认百炼 Qwen3.5 Omni Flash,可选 Omni Plus、Qwen3 ASR Flash、OpenRouter 上的 Gemini 4 Argon、字节 OpenSpeech),按个人词典纠正、可选 LLM 润色,再自动粘到当前焦点的输入框。各转写方案和润色模型的实测在 [docs/benchmark.md](docs/benchmark.md)。
 
-仓库根目录还有一些不相关的 Python 脚本(`transcribe.py`、`format_*.py`、`*.m4a/.aac/.txt`)和 `old/`(已归档的 Swift 原型)。真正的 app 代码全在 `app/` 下。
+仓库根目录的 `old/` 是已归档的 Swift 原型,真正的 app 代码全在 `app/` 下。
 
 ## 常用命令
 

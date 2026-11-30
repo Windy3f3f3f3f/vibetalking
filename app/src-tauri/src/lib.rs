@@ -101,6 +101,12 @@ fn add_dictionary_terms(
     Ok(text)
 }
 
+/// `text` with the built-in developer dictionary merged in (terms already there keep their line and order).
+#[tauri::command]
+fn with_builtin_dictionary(text: String) -> String {
+    dictionary::merge_into(&text, &dictionary::parse(config::DEFAULT_DICTIONARY))
+}
+
 #[tauri::command]
 fn get_settings(state: tauri::State<'_, AppState>) -> Settings {
     state.settings.get()
@@ -183,6 +189,7 @@ pub fn run() {
             clear_history,
             correct_history_item,
             add_dictionary_terms,
+            with_builtin_dictionary,
             get_settings,
             save_settings,
             get_meta,

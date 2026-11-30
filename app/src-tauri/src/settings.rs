@@ -49,7 +49,7 @@ impl Default for Settings {
             refine_base_url: crate::config::REFINE_BASE_URL.into(),
             refine_model: crate::config::REFINE_MODEL.into(),
             refine_prompt: crate::config::REFINE_PROMPT.into(),
-            dictionary: String::new(),
+            dictionary: crate::config::DEFAULT_DICTIONARY.into(),
             proxy_url: String::new(),
             audio_llm_base_url: crate::config::AUDIO_LLM_BASE_URL.into(),
             audio_llm_api_key: String::new(),

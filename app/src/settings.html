@@ -46,6 +46,7 @@
           <label>每行一个人名或术语；常被听错的写法写在等号后面，用逗号隔开</label>
           <textarea id="dictionary" autocomplete="off" spellcheck="false" rows="10"
             placeholder="SQLite = circle light&#10;李沐 = 李木, 李牧&#10;GRPO&#10;vLLM"></textarea>
+          <button type="button" class="btn-sm refine-reset" id="dictionary_builtin">加入常用开发者词表</button>
           <div class="hint">
             词典会写进转写和 refine 的提示词，作为热词交给 Qwen3 ASR 和字节，并把结果里的「等号后面的写法」直接换成正确写法。
             代码、路径和网址（带 / _ = ( ) : 这类符号的英文）不会被替换。在历史里点 ✎ 纠正一条转写，改动会自动提议加进词典。

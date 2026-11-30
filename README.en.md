@@ -10,7 +10,7 @@ An open-source dictation tool that lives in the menu bar, for macOS (Apple silic
 
 ## Why use it
 
-**It gets technical speech right.** On 37 read-aloud sentences mixing Chinese and English (instructions to agents, research talk, debugging, numbers and versions), the default model's character error rate is 2.7%; under the same conditions Voxt's default local model, Qwen3-ASR 1.7B, makes 5.0%. With a personal dictionary filled in it drops to 0.9%, and 184 of 186 English terms come out right. Method and all numbers: [docs/benchmark.md](docs/benchmark.md).
+**It gets technical speech right.** On 37 read-aloud sentences mixing Chinese and English (instructions to agents, research talk, debugging, numbers and versions), the default model's character error rate is 2.7%; under the same conditions Voxt's default local model, Qwen3-ASR 1.7B, makes 5.0%. The developer dictionary that ships with the app brings it to 2.2%; add your own names and terms and it drops to 0.9%, with 184 of 186 English terms right. Method and all numbers: [docs/benchmark.md](docs/benchmark.md).
 
 **Text about a second after you let go.** Connecting directly to Bailian from mainland China, a sentence takes about 1.1 s from releasing the key to having the text; the connection is opened when you press the key, while you speak. Refine adds about 0.8 s.
 
@@ -50,7 +50,8 @@ hold hotkey → record → transcribe (Qwen Omni, with the dictionary) → repla
 
 - **Push-to-talk**: hold the hotkey to record, release to transcribe and auto-paste into any text field
 - **Swappable transcribe backend**: Qwen3.5 Omni Flash / Omni Plus / Qwen3 ASR Flash / any OpenAI-compatible API that accepts audio (e.g. Gemini 4 Argon on OpenRouter) / ByteDance OpenSpeech
-- **Personal dictionary**: goes into the transcription prompt and is passed as hot words to Qwen3 ASR and OpenSpeech; mis-hearings in the result are replaced by the dictionary; code, paths and URLs are never changed
+- **Personal dictionary**: ships with 59 common developer terms (GitHub, PyTorch, vLLM, Next.js, …) to edit or extend; it goes into the transcription prompt and is passed as hot words to Qwen3 ASR and OpenSpeech; mis-hearings in the result are replaced by the dictionary; code, paths and URLs are never changed
+- **Never carries out what you dictate**: say "write me a script" and you get that sentence, not a script. The prompt says to transcribe only; if a model answers anyway (the result is longer than the recording could hold), the audio goes to a pure recognition model instead
 - **Learns from corrections**: correct an item in the history and the change is offered as a dictionary entry (e.g. `SQLite = circle light`)
 - **Optional LLM refine**: DeepSeek V4.1 Flash by default (thinking turned off), or any OpenAI-compatible endpoint
 - **Connection reuse and warm-up**: one pool of connections for every request, opened when you press the hotkey
@@ -111,7 +112,7 @@ The "Refine (LLM 后处理)" card treats **any** OpenAI-compatible chat completi
 
 ### 3. Personal dictionary
 
-In the "个人词典" card, write one name or term per line; the spellings speech recognition tends to produce go after an equals sign, comma separated:
+In the "个人词典" card, write one name or term per line; the spellings speech recognition tends to produce go after an equals sign, comma separated. A new install starts with a developer dictionary; existing users can press "加入常用开发者词表" to merge it in:
 
 ```text
 SQLite = circle light

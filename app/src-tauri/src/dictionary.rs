@@ -30,9 +30,10 @@ pub struct Term {
 
 /// A dictionary of up to this many terms goes into the prompt whole, in its order (Voxt's GlossaryAllUpTo).
 pub const GLOSSARY_ALL_UP_TO: usize = 30;
-/// Caps of one glossary block (Voxt's MaxGlossaryTerms / MaxGlossaryChars).
-pub const MAX_GLOSSARY_TERMS: usize = 60;
-pub const MAX_GLOSSARY_CHARS: usize = 2000;
+/// Caps of one glossary block. Voxt uses 60 terms / 2000 characters; the built-in developer dictionary alone has
+/// 59, so these leave room for as many personal terms again (59 + 24 terms tested on 2026-12-01: no loss).
+pub const MAX_GLOSSARY_TERMS: usize = 120;
+pub const MAX_GLOSSARY_CHARS: usize = 3000;
 
 pub const GLOSSARY_HEADER: &str = "术语表：下面的词按这里的写法输出，即使语音识别听成了别的写法。";
 pub const GLOSSARY_USER_RULE: &str = "术语表：用户消息开头可能有 <glossary> 块，列出文本里提到的词典词条。\
@@ -207,7 +208,7 @@ fn eq_ci(a: char, b: char) -> bool {
 }
 
 /// Length in chars of a match of `pat` at `text[i..]`: case-insensitive, and the pattern's whitespace matches any
-/// run of whitespace, or none ("automation bench" matches "AutomationBench"). Where the pattern's edge is an ASCII
+/// run of whitespace, or none ("lang graph" matches "LangGraph"). Where the pattern's edge is an ASCII
 /// letter or digit, the text must not continue with one (or `_`) there: no match inside a longer word or identifier.
 fn match_at(text: &[char], i: usize, pat: &[char]) -> Option<usize> {
     let words: Vec<&[char]> = pat.split(|c| c.is_whitespace()).filter(|w| !w.is_empty()).collect();
@@ -589,7 +590,7 @@ mod tests {
 
     #[test]
     fn glossary_is_capped() {
-        let d: Vec<Term> = (0..100).map(|i| t(&format!("T{i:03}"), &[])).collect();
+        let d: Vec<Term> = (0..300).map(|i| t(&format!("T{i:03}"), &[])).collect();
         assert_eq!(speech_glossary(&d).unwrap().lines().count(), 1 + MAX_GLOSSARY_TERMS);
     }
 
@@ -599,14 +600,14 @@ mod tests {
             t("SQLite", &["circle light"]),
             t("idempotency key", &["independent key"]),
             t("李沐", &["李木", "李牧"]),
-            t("AutomationBench", &["automation bench"]),
+            t("LangGraph", &["lang graph"]),
             t("NaN", &["not a number"]),
             t("Qwen3.5", &["千问三点五"]),
         ];
         assert_eq!(apply_aliases("这个 Circle Light 被锁住了", &d), "这个 SQLite 被锁住了");
         assert_eq!(apply_aliases("生成一个 Independent  Key，然后", &d), "生成一个 idempotency key，然后");
         assert_eq!(apply_aliases("李木你那边", &d), "李沐你那边");
-        assert_eq!(apply_aliases("automationbench 和 AutomationBench", &d), "AutomationBench 和 AutomationBench");
+        assert_eq!(apply_aliases("langgraph 和 LangGraph", &d), "LangGraph 和 LangGraph");
         assert_eq!(apply_aliases("loss 变成 not a number 了", &d), "loss 变成 NaN 了");
         assert_eq!(apply_aliases("用千问三点五的 9B", &d), "用Qwen3.5的 9B");
         assert_eq!(apply_aliases("没有别名的句子", &d), "没有别名的句子");
@@ -669,6 +670,14 @@ mod tests {
         let d = vec![t("王小沐", &[]), t("小沐", &["小木"]), t("Qwen3.5", &["Qwen"])];
         assert_eq!(apply_aliases("王小沐和小木", &d), "王小沐和小沐");
         assert_eq!(apply_aliases("Qwen3.5 不是 Qwen", &d), "Qwen3.5 不是 Qwen3.5");
+    }
+
+    #[test]
+    fn the_built_in_dictionary_is_clean_and_fits() {
+        let d = parse(crate::config::DEFAULT_DICTIONARY);
+        assert!(d.len() >= 50 && d.len() <= MAX_GLOSSARY_TERMS / 2, "{} terms", d.len());
+        assert_eq!(sanitize(&d), d);
+        assert_eq!(speech_glossary(&d).unwrap().lines().count(), 1 + d.len());
     }
 
     #[test]

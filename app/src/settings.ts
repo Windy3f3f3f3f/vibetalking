@@ -112,6 +112,12 @@ $("transcribe_provider").addEventListener("change", syncProviderFields);
 
 $("dictionary").addEventListener("input", () => (dictionaryDirty = true));
 
+$("dictionary_builtin").addEventListener("click", async () => {
+  const ta = $("dictionary") as HTMLTextAreaElement;
+  ta.value = await invoke<string>("with_builtin_dictionary", { text: ta.value });
+  dictionaryDirty = true;
+});
+
 // terms added from the history while this window is open: show them unless the user is editing the dictionary
 // (then the save merges them in)
 listen("settings-updated", async () => {
