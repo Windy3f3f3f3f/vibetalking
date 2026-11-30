@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 interface Settings {
   app_id: string;
@@ -16,12 +17,19 @@ interface Settings {
   refine_base_url: string;
   refine_model: string;
   refine_prompt: string;
+  dictionary: string;
+  proxy_url: string;
+  audio_llm_base_url: string;
+  audio_llm_api_key: string;
+  audio_llm_model: string;
 }
 
 interface Defaults {
   refine_prompt: string;
   refine_model: string;
   refine_base_url: string;
+  audio_llm_base_url: string;
+  audio_llm_model: string;
 }
 
 interface Meta {
@@ -33,6 +41,9 @@ interface Meta {
 }
 
 let defaults: Defaults | null = null;
+// the dictionary text as loaded: sent back on save so the backend can keep terms added from the history meanwhile
+let baseDictionary = "";
+let dictionaryDirty = false;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -64,6 +75,14 @@ async function load() {
   ($("refine_base_url") as HTMLInputElement).value = meta.settings.refine_base_url;
   ($("refine_model") as HTMLInputElement).value = meta.settings.refine_model;
   ($("refine_prompt") as HTMLTextAreaElement).value = meta.settings.refine_prompt;
+  ($("dictionary") as HTMLTextAreaElement).value = meta.settings.dictionary ?? "";
+  baseDictionary = meta.settings.dictionary ?? "";
+  dictionaryDirty = false;
+  ($("proxy_url") as HTMLInputElement).value = meta.settings.proxy_url ?? "";
+  ($("audio_llm_api_key") as HTMLInputElement).value = meta.settings.audio_llm_api_key ?? "";
+  ($("audio_llm_base_url") as HTMLInputElement).value =
+    meta.settings.audio_llm_base_url || meta.defaults.audio_llm_base_url;
+  ($("audio_llm_model") as HTMLInputElement).value = meta.settings.audio_llm_model || meta.defaults.audio_llm_model;
   defaults = meta.defaults;
   syncProviderFields();
 }
@@ -73,12 +92,12 @@ function syncProviderFields() {
   const isQwen = provider.startsWith("qwen");
   const isOmni = provider.startsWith("qwen35_omni");
   const isQwenAsr = provider === "qwen3_asr_flash";
+  const isAudioLlm = provider === "audio_llm";
 
   ($("qwen-card") as HTMLElement).style.display = isQwen ? "" : "none";
   ($("volc-card") as HTMLElement).style.display = provider === "volc_openspeech" ? "" : "none";
-  document
-    .querySelectorAll<HTMLElement>(".omni-row")
-    .forEach((el) => (el.style.display = isOmni ? "" : "none"));
+  ($("audio-llm-card") as HTMLElement).style.display = isAudioLlm ? "" : "none";
+  ($("prompt-card") as HTMLElement).style.display = isOmni || isAudioLlm ? "" : "none";
   document
     .querySelectorAll<HTMLElement>(".qwen-asr-row")
     .forEach((el) => (el.style.display = isQwenAsr ? "" : "none"));
@@ -90,6 +109,17 @@ $("grant").addEventListener("click", async () => {
 });
 
 $("transcribe_provider").addEventListener("change", syncProviderFields);
+
+$("dictionary").addEventListener("input", () => (dictionaryDirty = true));
+
+// terms added from the history while this window is open: show them unless the user is editing the dictionary
+// (then the save merges them in)
+listen("settings-updated", async () => {
+  if (dictionaryDirty) return;
+  const meta = await invoke<Meta>("get_meta");
+  ($("dictionary") as HTMLTextAreaElement).value = meta.settings.dictionary ?? "";
+  baseDictionary = meta.settings.dictionary ?? "";
+});
 
 $("refine_reset").addEventListener("click", () => {
   if (!defaults) return;
@@ -115,10 +145,18 @@ $("save").addEventListener("click", async () => {
     refine_base_url: ($("refine_base_url") as HTMLInputElement).value.trim(),
     refine_model: ($("refine_model") as HTMLInputElement).value.trim(),
     refine_prompt: ($("refine_prompt") as HTMLTextAreaElement).value.trim(),
+    dictionary: ($("dictionary") as HTMLTextAreaElement).value,
+    proxy_url: ($("proxy_url") as HTMLInputElement).value.trim(),
+    audio_llm_base_url: ($("audio_llm_base_url") as HTMLInputElement).value.trim(),
+    audio_llm_api_key: ($("audio_llm_api_key") as HTMLInputElement).value.trim(),
+    audio_llm_model: ($("audio_llm_model") as HTMLInputElement).value.trim(),
   };
   const status = $("save-status");
   try {
-    await invoke("save_settings", { new: s });
+    const stored = await invoke<string>("save_settings", { new: s, baseDictionary });
+    ($("dictionary") as HTMLTextAreaElement).value = stored;
+    baseDictionary = stored;
+    dictionaryDirty = false;
     status.textContent = "已保存";
     status.className = "ok";
     setTimeout(() => (status.textContent = ""), 1500);

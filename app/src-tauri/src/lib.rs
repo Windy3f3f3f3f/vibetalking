@@ -1,10 +1,14 @@
 mod config;
+mod dictionary;
 mod history;
 mod hotkey;
 mod inject;
+mod net;
 mod recorder;
 mod refine;
 mod settings;
+#[cfg(test)]
+mod smoke;
 mod transcribe;
 
 use chrono::Utc;
@@ -51,14 +55,72 @@ fn clear_history(state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.history.clear().map_err(|e| e.to_string())
 }
 
+/// Save the user's correction of a history item and return the dictionary entries it suggests (each replaced
+/// stretch: the corrected spelling, with the recognised one as its alias). What the dictionary already says is left
+/// out; a term it has with another spelling stays, since adding it updates the spelling.
+#[tauri::command]
+fn correct_history_item(
+    id: String,
+    text: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<dictionary::Suggestion>, String> {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err("text is empty".to_string());
+    }
+    let before = state.history.correct(&id, &text).map_err(|e| e.to_string())?;
+    let known = state.settings.dictionary();
+    let fresh = dictionary::suggest_from_correction(&before, &text)
+        .into_iter()
+        .filter_map(|mut t| {
+            match known.iter().find(|k| k.term.to_lowercase() == t.term.to_lowercase()) {
+                Some(k) => {
+                    t.aliases.retain(|a| !k.aliases.iter().any(|x| x.to_lowercase() == a.to_lowercase()));
+                    (k.term != t.term || !t.aliases.is_empty()).then_some(t)
+                }
+                None => Some(t),
+            }
+        })
+        .collect();
+    Ok(fresh)
+}
+
+/// Merge entries into the dictionary (cleaned: what the text format cannot hold is dropped) and save; tells an
+/// open settings window, and returns the new dictionary text.
+#[tauri::command]
+fn add_dictionary_terms(
+    terms: Vec<dictionary::Term>,
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    let mut s = state.settings.get();
+    s.dictionary = dictionary::merge_into(&s.dictionary, &dictionary::sanitize(&terms));
+    let text = s.dictionary.clone();
+    state.settings.save(s).map_err(|e| e.to_string())?;
+    let _ = app.emit("settings-updated", ());
+    Ok(text)
+}
+
 #[tauri::command]
 fn get_settings(state: tauri::State<'_, AppState>) -> Settings {
     state.settings.get()
 }
 
+/// Save the settings page. `base_dictionary` is the dictionary text the page loaded: terms added from the history
+/// since then are merged in rather than overwritten. Returns the dictionary text that was stored.
 #[tauri::command]
-fn save_settings(new: Settings, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    state.settings.save(new).map_err(|e| e.to_string())
+fn save_settings(
+    mut new: Settings,
+    base_dictionary: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    net::validate_proxy(&new.proxy_url).map_err(|e| e.to_string())?;
+    if let Some(base) = base_dictionary {
+        new.dictionary = dictionary::merge_concurrent(&base, &new.dictionary, &state.settings.get().dictionary);
+    }
+    let text = new.dictionary.clone();
+    state.settings.save(new).map_err(|e| e.to_string())?;
+    Ok(text)
 }
 
 #[tauri::command]
@@ -73,6 +135,8 @@ fn get_meta(state: tauri::State<'_, AppState>) -> serde_json::Value {
             "refine_prompt": config::REFINE_PROMPT,
             "refine_model": config::REFINE_MODEL,
             "refine_base_url": config::REFINE_BASE_URL,
+            "audio_llm_base_url": config::AUDIO_LLM_BASE_URL,
+            "audio_llm_model": config::AUDIO_LLM_MODEL,
         },
     })
 }
@@ -117,6 +181,8 @@ pub fn run() {
             copy_history_item,
             delete_history_item,
             clear_history,
+            correct_history_item,
+            add_dictionary_terms,
             get_settings,
             save_settings,
             get_meta,
@@ -242,6 +308,8 @@ fn spawn_event_loop(
             match ev {
                 HotkeyEvent::Pressed => {
                     log::info!("hotkey pressed");
+                    // open the connections while the user speaks; the request after release reuses them
+                    tauri::async_runtime::spawn(net::warm(settings.get()));
                     set_tray_state(&app, true);
                     let _ = app.emit("recording-state", true);
                     if let Err(e) = recorder.start() {
@@ -284,15 +352,19 @@ fn spawn_event_loop(
                     let hist = history.clone();
                     let app_h = app.clone();
                     let snap = settings.get();
+                    let dict = dictionary::parse(&snap.dictionary);
                     tauri::async_runtime::spawn(async move {
                         let _ = app_h.emit("processing-state", true);
-                        match transcribe::transcribe(&wav, snap.clone()).await {
+                        match transcribe::transcribe(&wav, &snap, &dict).await {
                             Ok(raw) => {
                                 log::info!("transcribed {} chars", raw.chars().count());
+                                // the dictionary's aliases are replaced after recognition and again after refine
+                                let raw = dictionary::apply_aliases(&raw, &dict);
                                 let (final_text, raw_text, refine_error) =
                                     if snap.refine_enabled && refine::has_credential(&snap) {
-                                        match refine::refine(&raw, &snap).await {
+                                        match refine::refine(&raw, &snap, &dict).await {
                                             Ok(refined) => {
+                                                let refined = dictionary::apply_aliases(&refined, &dict);
                                                 log::info!(
                                                     "refined {} → {} chars",
                                                     raw.chars().count(),
@@ -319,6 +391,7 @@ fn spawn_event_loop(
                                     error: None,
                                     raw_text,
                                     refine_error,
+                                    corrected_from: None,
                                 });
                                 let _ = app_h.emit("history-updated", ());
                             }
@@ -332,6 +405,7 @@ fn spawn_event_loop(
                                     error: Some(e.to_string()),
                                     raw_text: None,
                                     refine_error: None,
+                                    corrected_from: None,
                                 });
                                 let _ = app_h.emit("history-updated", ());
                             }
@@ -353,6 +427,7 @@ fn add_error_history(history: &HistoryStore, app: &AppHandle, duration_ms: u64, 
         error: Some(error),
         raw_text: None,
         refine_error: None,
+        corrected_from: None,
     });
     let _ = app.emit("history-updated", ());
 }

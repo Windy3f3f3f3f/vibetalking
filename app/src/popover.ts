@@ -9,7 +9,14 @@ interface HistoryItem {
   error: string | null;
   raw_text?: string | null;
   refine_error?: string | null;
+  corrected_from?: string | null;
 }
+
+interface Term {
+  term: string;
+  aliases: string[];
+}
+
 
 const list = document.getElementById("list") as HTMLUListElement;
 const empty = document.getElementById("empty") as HTMLDivElement;
@@ -65,10 +72,16 @@ function render(items: HistoryItem[]) {
     `;
     const textEl = li.querySelector(".hist-text") as HTMLDivElement;
     textEl.textContent = preview;
-    if (it.raw_text) {
-      textEl.title = `原始 ASR:\n${it.raw_text}`;
+    const tips: string[] = [];
+    if (it.raw_text) tips.push(`原始 ASR:\n${it.raw_text}`);
+    if (it.corrected_from) tips.push(`纠正前:\n${it.corrected_from}`);
+    if (tips.length) textEl.title = tips.join("\n\n");
+    if (it.corrected_from) {
+      const row1 = li.querySelector(".hist-row1") as HTMLDivElement;
+      row1.insertAdjacentHTML("beforeend", `<span class="hist-badge ok" title="已纠正">✎</span>`);
     }
     li.addEventListener("click", async () => {
+      if (session?.id === it.id) return;
       if (it.error || !it.text) return;
       try {
         await invoke("copy_history_item", { id: it.id });
@@ -88,7 +101,191 @@ function render(items: HistoryItem[]) {
       await refresh();
     });
     li.appendChild(del);
+    if (!it.error && it.text) {
+      const edit = document.createElement("button");
+      edit.className = "hist-edit-btn";
+      edit.textContent = "✎";
+      edit.title = "纠正这条，并把改动加进词典";
+      edit.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (session && session.id !== it.id && session.busy) return;
+        startEditing(li, it);
+        void refresh(); // close another item's editor, if one was open
+      });
+      li.appendChild(edit);
+    }
     list.appendChild(li);
+    if (session?.id === it.id) renderSession(li);
+  }
+}
+
+// One correction at a time. Its whole state lives here, not in the DOM, so a refresh (a new dictation, the popover
+// reopening) re-renders it as it was: the draft, the phase, the suggestions and their edits.
+interface Suggestion {
+  term: string;
+  aliases: string[];
+  guessed: boolean;
+}
+interface EditableSuggestion {
+  term: string;
+  aliases: string;
+  checked: boolean;
+  guessed: boolean;
+}
+interface EditSession {
+  id: string;
+  draft: string;
+  phase: "editing" | "suggestions";
+  suggestions: EditableSuggestion[];
+  busy: boolean;
+  msg: string;
+}
+let session: EditSession | null = null;
+
+function startEditing(li: HTMLLIElement, it: HistoryItem) {
+  session = { id: it.id, draft: it.text, phase: "editing", suggestions: [], busy: false, msg: "" };
+  renderSession(li);
+}
+
+async function endSession() {
+  session = null;
+  await refresh();
+}
+
+function button(cls: string, text: string, onClick: () => void): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.className = cls;
+  b.textContent = text;
+  b.disabled = !!session?.busy;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function renderSession(li: HTMLLIElement) {
+  const s = session;
+  if (!s) return;
+  li.classList.add("editing");
+  li.querySelector(".hist-editor")?.remove();
+  const box = document.createElement("div");
+  box.className = "hist-editor";
+  box.addEventListener("click", (e) => e.stopPropagation());
+  const bar = document.createElement("div");
+  bar.className = "hist-editor-bar";
+  const msg = document.createElement("span");
+  msg.className = "hist-editor-msg";
+  msg.textContent = s.msg;
+
+  if (s.phase === "editing") {
+    const ta = document.createElement("textarea");
+    ta.value = s.draft;
+    ta.rows = Math.min(8, Math.max(3, Math.ceil(s.draft.length / 22)));
+    ta.disabled = s.busy;
+    ta.addEventListener("input", () => (s.draft = ta.value));
+    bar.append(
+      msg,
+      button("link-btn", "取消", () => void endSession()),
+      button("btn-sm", "保存纠正", () => void saveCorrection(li)),
+    );
+    box.append(ta, bar);
+    li.appendChild(box);
+    if (!s.busy) ta.focus();
+    return;
+  }
+
+  const title = document.createElement("div");
+  title.className = "hist-sugg-title";
+  title.textContent = "已保存。把这些改动加进词典？（可以先改）";
+  box.appendChild(title);
+  for (const sg of s.suggestions) {
+    const row = document.createElement("div");
+    row.className = "hist-sugg";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = sg.checked;
+    cb.disabled = s.busy;
+    cb.addEventListener("change", () => (sg.checked = cb.checked));
+    const term = document.createElement("input");
+    term.type = "text";
+    term.className = "hist-sugg-term";
+    term.value = sg.term;
+    term.title = sg.guessed ? "词的边界是猜的，请确认" : "正确写法";
+    term.disabled = s.busy;
+    term.addEventListener("input", () => (sg.term = term.value));
+    const heard = document.createElement("span");
+    heard.textContent = "听成";
+    const alias = document.createElement("input");
+    alias.type = "text";
+    alias.className = "hist-sugg-alias";
+    alias.value = sg.aliases;
+    alias.placeholder = "（无）";
+    alias.title = "语音识别听成的写法，逗号隔开";
+    alias.disabled = s.busy;
+    alias.addEventListener("input", () => (sg.aliases = alias.value));
+    row.append(cb, term, heard, alias);
+    if (sg.guessed) {
+      const hint = document.createElement("span");
+      hint.className = "hist-sugg-guess";
+      hint.textContent = "猜的";
+      row.appendChild(hint);
+    }
+    box.appendChild(row);
+  }
+  bar.append(
+    msg,
+    button("link-btn", "不用", () => void endSession()),
+    button("btn-sm", "加入词典", () => void addTerms(li)),
+  );
+  box.appendChild(bar);
+  li.appendChild(box);
+}
+
+async function saveCorrection(li: HTMLLIElement) {
+  const s = session;
+  if (!s || s.busy) return;
+  const text = s.draft.trim();
+  const item = (await invoke<HistoryItem[]>("list_history")).find((x) => x.id === s.id);
+  if (!text || (item && text === item.text)) return endSession();
+  s.busy = true;
+  s.msg = "保存中…";
+  renderSession(li);
+  try {
+    const sugg = await invoke<Suggestion[]>("correct_history_item", { id: s.id, text });
+    if (sugg.length === 0) return endSession();
+    s.phase = "suggestions";
+    // a guessed word boundary starts unticked
+    s.suggestions = sugg.map((x) => ({ term: x.term, aliases: x.aliases.join(", "), checked: !x.guessed, guessed: x.guessed }));
+    s.msg = "";
+  } catch (e) {
+    s.msg = String(e);
+  }
+  s.busy = false;
+  renderSession(li);
+}
+
+async function addTerms(li: HTMLLIElement) {
+  const s = session;
+  if (!s || s.busy) return;
+  const terms: Term[] = s.suggestions
+    .filter((x) => x.checked && x.term.trim())
+    .map((x) => ({
+      term: x.term.trim(),
+      aliases: x.aliases
+        .split(/[,，、]/)
+        .map((a) => a.trim())
+        .filter((a) => a && a.toLowerCase() !== x.term.trim().toLowerCase()),
+    }));
+  if (terms.length === 0) return endSession();
+  s.busy = true;
+  renderSession(li);
+  try {
+    await invoke("add_dictionary_terms", { terms });
+    s.msg = `已加入 ${terms.length} 个`;
+    renderSession(li);
+    setTimeout(() => void endSession(), 700);
+  } catch (e) {
+    s.busy = false;
+    s.msg = String(e);
+    renderSession(li);
   }
 }
 

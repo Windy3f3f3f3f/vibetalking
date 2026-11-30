@@ -1,8 +1,8 @@
 import Foundation
 
 enum Config {
-    static let appID = "7236214542"
-    static let accessToken = "MMTCwjoy_KAOIaYTY64ZpwPyEP0gV0N5"
+    static let appID = ""          // 2026-07-06 redact(已归档死原型);旧明文 token 须轮换
+    static let accessToken = ""
     static let resourceID = "volc.seedasr.auc"
     static let language = "zh-CN"
 

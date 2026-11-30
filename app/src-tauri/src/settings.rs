@@ -22,6 +22,13 @@ pub struct Settings {
     pub refine_base_url: String,
     pub refine_model: String,
     pub refine_prompt: String,
+    /// Personal dictionary, one term per line, `term = alias, alias` (dictionary.rs).
+    pub dictionary: String,
+    /// HTTP proxy for every request, e.g. http://127.0.0.1:7890; empty = environment / system proxy.
+    pub proxy_url: String,
+    pub audio_llm_base_url: String,
+    pub audio_llm_api_key: String,
+    pub audio_llm_model: String,
 }
 
 impl Default for Settings {
@@ -42,7 +49,26 @@ impl Default for Settings {
             refine_base_url: crate::config::REFINE_BASE_URL.into(),
             refine_model: crate::config::REFINE_MODEL.into(),
             refine_prompt: crate::config::REFINE_PROMPT.into(),
+            dictionary: String::new(),
+            proxy_url: String::new(),
+            audio_llm_base_url: crate::config::AUDIO_LLM_BASE_URL.into(),
+            audio_llm_api_key: String::new(),
+            audio_llm_model: crate::config::AUDIO_LLM_MODEL.into(),
         }
+    }
+}
+
+/// Fix stored settings that stopped working. settings.json stores every field, so a default that went bad has to
+/// be replaced on load; only on the default DashScope endpoint, where the old Qwen ASR snapshot is known to answer
+/// 404 (a custom gateway may still serve it).
+pub fn migrate(inner: &mut Settings) {
+    let default_endpoint = {
+        let b = inner.dashscope_base_url.trim().trim_end_matches('/');
+        b.is_empty() || b == crate::config::DASHSCOPE_BASE_URL
+    };
+    if default_endpoint && crate::config::DEAD_QWEN_ASR_MODELS.contains(&inner.qwen_asr_model.trim()) {
+        log::warn!("replacing dead Qwen ASR model {} with {}", inner.qwen_asr_model, crate::config::QWEN_ASR_MODEL);
+        inner.qwen_asr_model = crate::config::QWEN_ASR_MODEL.into();
     }
 }
 
@@ -58,15 +84,20 @@ impl SettingsStore {
             .join("com.vibetalk.dictation");
         fs::create_dir_all(&dir)?;
         let path = dir.join("settings.json");
-        let inner = if path.exists() {
+        let mut inner: Settings = if path.exists() {
             serde_json::from_str(&fs::read_to_string(&path)?).unwrap_or_default()
         } else {
             Settings::default()
         };
+        migrate(&mut inner);
         Ok(Self {
             path,
             inner: RwLock::new(inner),
         })
+    }
+
+    pub fn dictionary(&self) -> Vec<crate::dictionary::Term> {
+        crate::dictionary::parse(&self.inner.read().dictionary)
     }
 
     pub fn get(&self) -> Settings {
@@ -81,5 +112,24 @@ impl SettingsStore {
         let data = self.inner.read().clone();
         fs::write(&self.path, serde_json::to_string_pretty(&data)?)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_replaces_the_dead_model_only_on_the_default_endpoint() {
+        let mut s = Settings { qwen_asr_model: "qwen3-asr-flash-2026-02-10".into(), ..Settings::default() };
+        migrate(&mut s);
+        assert_eq!(s.qwen_asr_model, "qwen3-asr-flash");
+        let mut c = Settings {
+            qwen_asr_model: "qwen3-asr-flash-2026-02-10".into(),
+            dashscope_base_url: "https://my-gateway.example.com/v1".into(),
+            ..Settings::default()
+        };
+        migrate(&mut c);
+        assert_eq!(c.qwen_asr_model, "qwen3-asr-flash-2026-02-10");
     }
 }

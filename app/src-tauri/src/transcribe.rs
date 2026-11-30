@@ -1,23 +1,55 @@
 use crate::config::{QUERY_URL, SUBMIT_URL};
+use crate::dictionary::{self, Term};
 use crate::settings::Settings;
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 
-pub async fn transcribe(wav: &[u8], settings: Settings) -> Result<String> {
+const TIMEOUT: Duration = Duration::from_secs(120);
+/// Qwen3-ASR context (terms one per line) and OpenSpeech hot words: generous, the services take more.
+const ASR_CONTEXT_CHARS: usize = 2000;
+const VOLC_HOTWORDS: usize = 5000;
+
+pub const PROVIDER_AUDIO_LLM: &str = "audio_llm";
+
+/// Transcribe `wav` with the configured backend; `dict` biases recognition (aliases are replaced by the caller).
+pub async fn transcribe(wav: &[u8], settings: &Settings, dict: &[Term]) -> Result<String> {
     match settings.transcribe_provider.as_str() {
-        "qwen35_omni_plus" => transcribe_qwen_omni(wav, settings, "qwen3.5-omni-plus").await,
-        "qwen35_omni_flash" => transcribe_qwen_omni(wav, settings, "qwen3.5-omni-flash").await,
-        "qwen3_asr_flash" => transcribe_qwen_asr(wav, settings).await,
-        "volc_openspeech" | "" => transcribe_volc_openspeech(wav, settings).await,
+        "qwen35_omni_plus" => transcribe_qwen_omni(wav, settings, "qwen3.5-omni-plus", dict).await,
+        "qwen35_omni_flash" => transcribe_qwen_omni(wav, settings, "qwen3.5-omni-flash", dict).await,
+        "qwen3_asr_flash" => transcribe_qwen_asr(wav, settings, dict).await,
+        PROVIDER_AUDIO_LLM => transcribe_audio_llm(wav, settings, dict).await,
+        "volc_openspeech" | "" => transcribe_volc_openspeech(wav, settings, dict).await,
         other => Err(anyhow!("unsupported transcribe provider: {}", other)),
     }
 }
 
-async fn transcribe_qwen_asr(wav: &[u8], settings: Settings) -> Result<String> {
-    let endpoint = dashscope_chat_endpoint(&settings);
-    let api_key = dashscope_api_key(&settings)?;
+/// The URL a dictation with these settings sends its audio to (warmed up while the user speaks).
+pub fn endpoint(settings: &Settings) -> String {
+    match settings.transcribe_provider.as_str() {
+        "qwen35_omni_plus" | "qwen35_omni_flash" | "qwen3_asr_flash" => dashscope_chat_endpoint(settings),
+        PROVIDER_AUDIO_LLM => audio_llm_endpoint(settings),
+        _ => SUBMIT_URL.to_string(),
+    }
+}
+
+/// The text part of a prompt-driven transcription: the instructions, then the glossary. It opens the user message
+/// and the audio closes it, so every dictation with the same settings shares this prefix (the providers' prompt
+/// caches key on it). Not a system prompt: with the instructions there and only audio in the user turn,
+/// qwen3.5-omni-flash answered dictated requests ("帮我写一个 Python 脚本…") instead of transcribing them
+/// (2 of 37 read-aloud sentences on 2026-11-30); with this layout, 0 of 37.
+fn speech_prompt(settings: &Settings, dict: &[Term]) -> String {
+    let prompt = non_empty_or(&settings.omni_prompt, crate::config::OMNI_PROMPT);
+    match dictionary::speech_glossary(dict) {
+        Some(g) => format!("{}\n\n{}", prompt, g),
+        None => prompt.to_string(),
+    }
+}
+
+async fn transcribe_qwen_asr(wav: &[u8], settings: &Settings, dict: &[Term]) -> Result<String> {
+    let endpoint = dashscope_chat_endpoint(settings);
+    let api_key = dashscope_api_key(settings)?;
 
     let mut asr_options = Map::new();
     asr_options.insert("enable_itn".into(), Value::Bool(true));
@@ -27,27 +59,31 @@ async fn transcribe_qwen_asr(wav: &[u8], settings: Settings) -> Result<String> {
     }
 
     let model = non_empty_or(&settings.qwen_asr_model, crate::config::QWEN_ASR_MODEL);
-    let payload = json!({
-        "model": model,
-        "messages": [
+    let mut messages = vec![json!({
+        "role": "user",
+        "content": [
             {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "input_audio",
-                        "input_audio": {
-                            "data": format!("data:audio/wav;base64,{}", STANDARD.encode(wav)),
-                            "format": "wav",
-                        },
-                    },
-                ],
+                "type": "input_audio",
+                "input_audio": {
+                    "data": format!("data:audio/wav;base64,{}", STANDARD.encode(wav)),
+                    "format": "wav",
+                },
             },
         ],
+    })];
+    // Qwen3-ASR context biasing: the dictionary's terms as the system message's text
+    let context = dictionary::hint_text(dict, ASR_CONTEXT_CHARS);
+    if !context.is_empty() {
+        messages.insert(0, json!({ "role": "system", "content": [{ "text": context }] }));
+    }
+    let payload = json!({
+        "model": model,
+        "messages": messages,
         "stream": false,
         "asr_options": Value::Object(asr_options),
     });
 
-    let data = post_qwen_json(&endpoint, &api_key, payload).await?;
+    let data = post_qwen_json(settings, &endpoint, &api_key, payload).await?;
     let text = data
         .get("choices")
         .and_then(|c| c.get(0))
@@ -58,27 +94,23 @@ async fn transcribe_qwen_asr(wav: &[u8], settings: Settings) -> Result<String> {
     clean_transcript(&text)
 }
 
-async fn transcribe_qwen_omni(wav: &[u8], settings: Settings, model: &str) -> Result<String> {
-    let endpoint = dashscope_chat_endpoint(&settings);
-    let api_key = dashscope_api_key(&settings)?;
+async fn transcribe_qwen_omni(wav: &[u8], settings: &Settings, model: &str, dict: &[Term]) -> Result<String> {
+    let endpoint = dashscope_chat_endpoint(settings);
+    let api_key = dashscope_api_key(settings)?;
 
-    let prompt = non_empty_or(&settings.omni_prompt, crate::config::OMNI_PROMPT);
     let payload = json!({
         "model": model,
         "messages": [
             {
                 "role": "user",
                 "content": [
+                    { "type": "text", "text": speech_prompt(settings, dict) },
                     {
                         "type": "input_audio",
                         "input_audio": {
                             "data": format!("data:;base64,{}", STANDARD.encode(wav)),
                             "format": "wav",
                         },
-                    },
-                    {
-                        "type": "text",
-                        "text": prompt,
                     },
                 ],
             },
@@ -90,13 +122,89 @@ async fn transcribe_qwen_omni(wav: &[u8], settings: Settings, model: &str) -> Re
         },
     });
 
-    let body = post_qwen_text(&endpoint, &api_key, payload).await?;
+    let body = post_qwen_text(settings, &endpoint, &api_key, payload).await?;
     let text = parse_openai_stream_text(&body)?;
     clean_transcript(&text)
 }
 
-async fn post_qwen_json(endpoint: &str, api_key: &str, payload: Value) -> Result<Value> {
-    let body = post_qwen_text(endpoint, api_key, payload).await?;
+/// Any OpenAI-compatible chat API that takes `input_audio` (OpenRouter by default, Gemini 4 Argon).
+async fn transcribe_audio_llm(wav: &[u8], settings: &Settings, dict: &[Term]) -> Result<String> {
+    let endpoint = audio_llm_endpoint(settings);
+    let api_key = audio_llm_api_key(settings)?;
+    let model = non_empty_or(&settings.audio_llm_model, crate::config::AUDIO_LLM_MODEL);
+    let payload = json!({
+        "model": model,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": speech_prompt(settings, dict) },
+                    { "type": "input_audio", "input_audio": { "data": STANDARD.encode(wav), "format": "wav" } },
+                ],
+            },
+        ],
+        "temperature": 0,
+        "max_tokens": 4000,
+        "stream": false,
+    });
+    let resp = crate::net::client(settings)?
+        .post(&endpoint)
+        .timeout(TIMEOUT)
+        .bearer_auth(&api_key)
+        .header("Content-Type", "application/json")
+        .header("X-Title", "VibeTalking")
+        .json(&payload)
+        .send()
+        .await?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(anyhow!(
+            "audio LLM request failed status={} body={}",
+            status,
+            body.chars().take(600).collect::<String>()
+        ));
+    }
+    let data: Value = serde_json::from_str(&body).map_err(|e| {
+        anyhow!("invalid audio LLM response: {}; body={}", e, body.chars().take(600).collect::<String>())
+    })?;
+    if let Some(err) = data.get("error") {
+        return Err(anyhow!("audio LLM error: {}", err));
+    }
+    let choice = data.get("choices").and_then(|c| c.get(0));
+    let text = choice
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .map(content_to_string)
+        .unwrap_or_default();
+    if choice.and_then(|c| c.get("finish_reason")).and_then(Value::as_str) == Some("length") {
+        // never paste a cut-off transcript as if it were the whole dictation
+        return Err(anyhow!("转写结果达到输出上限，内容不完整（{} 字）", text.chars().count()));
+    }
+    clean_transcript(&text)
+}
+
+fn audio_llm_endpoint(settings: &Settings) -> String {
+    let base = non_empty_or(&settings.audio_llm_base_url, crate::config::AUDIO_LLM_BASE_URL);
+    format!("{}/chat/completions", base.trim_end_matches('/'))
+}
+
+fn audio_llm_api_key(settings: &Settings) -> Result<String> {
+    let key = settings.audio_llm_api_key.trim();
+    if !key.is_empty() {
+        return Ok(key.to_string());
+    }
+    let key = std::env::var("OPENROUTER_API_KEY").unwrap_or_default();
+    let key = key.trim();
+    if key.is_empty() {
+        Err(anyhow!("audio LLM API key is required (settings or OPENROUTER_API_KEY)"))
+    } else {
+        Ok(key.to_string())
+    }
+}
+
+async fn post_qwen_json(settings: &Settings, endpoint: &str, api_key: &str, payload: Value) -> Result<Value> {
+    let body = post_qwen_text(settings, endpoint, api_key, payload).await?;
     serde_json::from_str(&body).map_err(|e| {
         anyhow!(
             "invalid qwen response: {}; body={}",
@@ -106,12 +214,10 @@ async fn post_qwen_json(endpoint: &str, api_key: &str, payload: Value) -> Result
     })
 }
 
-async fn post_qwen_text(endpoint: &str, api_key: &str, payload: Value) -> Result<String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()?;
-    let resp = client
+async fn post_qwen_text(settings: &Settings, endpoint: &str, api_key: &str, payload: Value) -> Result<String> {
+    let resp = crate::net::client(settings)?
         .post(endpoint)
+        .timeout(TIMEOUT)
         .bearer_auth(api_key)
         .header("Content-Type", "application/json")
         .json(&payload)
@@ -132,6 +238,7 @@ async fn post_qwen_text(endpoint: &str, api_key: &str, payload: Value) -> Result
 fn parse_openai_stream_text(body: &str) -> Result<String> {
     let mut out = String::new();
     let mut saw_event = false;
+    let mut truncated = false;
     for line in body.lines() {
         let line = line.trim();
         let Some(data) = line.strip_prefix("data:") else {
@@ -146,6 +253,11 @@ fn parse_openai_stream_text(body: &str) -> Result<String> {
             .map_err(|e| anyhow!("invalid qwen stream chunk: {}; chunk={}", e, data))?;
         if let Some(error) = chunk.get("error") {
             return Err(anyhow!("qwen stream error: {}", error));
+        }
+        if chunk.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("finish_reason")).and_then(Value::as_str)
+            == Some("length")
+        {
+            truncated = true;
         }
         if let Some(delta) = chunk
             .get("choices")
@@ -163,6 +275,9 @@ fn parse_openai_stream_text(body: &str) -> Result<String> {
                 message.get("content").unwrap_or(&Value::Null),
             ));
         }
+    }
+    if truncated {
+        return Err(anyhow!("转写结果达到输出上限，内容不完整（{} 字）", out.chars().count()));
     }
     if saw_event {
         Ok(out)
@@ -244,13 +359,24 @@ fn non_empty_or<'a>(value: &'a str, fallback: &'a str) -> &'a str {
     }
 }
 
-async fn transcribe_volc_openspeech(wav: &[u8], settings: Settings) -> Result<String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()?;
+async fn transcribe_volc_openspeech(wav: &[u8], settings: &Settings, dict: &[Term]) -> Result<String> {
+    let client = crate::net::client(settings)?;
     let request_id = uuid::Uuid::new_v4().to_string();
     let audio_b64 = STANDARD.encode(wav);
 
+    let mut request = json!({
+        "model_name": "bigmodel",
+        "enable_itn": true,
+        "enable_punc": true,
+        "show_utterances": false,
+        "enable_speaker_info": false,
+    });
+    // hot words in corpus.context, a JSON document in a string (as Voxt's doubao client sends them)
+    let words = dictionary::hotwords(dict, VOLC_HOTWORDS);
+    if !words.is_empty() {
+        let ctx = json!({ "hotwords": words.iter().map(|w| json!({ "word": w })).collect::<Vec<_>>() });
+        request["corpus"] = json!({ "context": ctx.to_string() });
+    }
     let payload = json!({
         "user": { "uid": settings.app_id },
         "audio": {
@@ -258,17 +384,12 @@ async fn transcribe_volc_openspeech(wav: &[u8], settings: Settings) -> Result<St
             "format": "wav",
             "language": settings.language,
         },
-        "request": {
-            "model_name": "bigmodel",
-            "enable_itn": true,
-            "enable_punc": true,
-            "show_utterances": false,
-            "enable_speaker_info": false,
-        },
+        "request": request,
     });
 
     let submit_resp = client
         .post(SUBMIT_URL)
+        .timeout(TIMEOUT)
         .header("Content-Type", "application/json")
         .header("X-Api-App-Key", &settings.app_id)
         .header("X-Api-Access-Key", &settings.access_token)
@@ -278,7 +399,6 @@ async fn transcribe_volc_openspeech(wav: &[u8], settings: Settings) -> Result<St
         .json(&payload)
         .send()
         .await?;
-
     let status = header_str(&submit_resp, "x-api-status-code");
     if status.as_deref() != Some("20000000") {
         let msg = header_str(&submit_resp, "x-api-message").unwrap_or_default();
@@ -291,10 +411,12 @@ async fn transcribe_volc_openspeech(wav: &[u8], settings: Settings) -> Result<St
         ));
     }
 
-    for _ in 0..120u32 {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+    // a short dictation is usually done within a second; poll often so the text is not left waiting
+    for _ in 0..400u32 {
+        tokio::time::sleep(Duration::from_millis(300)).await;
         let resp = client
             .post(QUERY_URL)
+            .timeout(TIMEOUT)
             .header("Content-Type", "application/json")
             .header("X-Api-App-Key", &settings.app_id)
             .header("X-Api-Access-Key", &settings.access_token)
@@ -304,7 +426,6 @@ async fn transcribe_volc_openspeech(wav: &[u8], settings: Settings) -> Result<St
             .json(&json!({}))
             .send()
             .await?;
-
         let h_code = header_str(&resp, "x-api-status-code").unwrap_or_default();
         let data: Value = resp.json().await.unwrap_or(Value::Null);
         let body_code = data
@@ -313,7 +434,6 @@ async fn transcribe_volc_openspeech(wav: &[u8], settings: Settings) -> Result<St
             .and_then(|c| c.as_i64())
             .map(|c| c.to_string());
         let code = body_code.as_deref().unwrap_or(&h_code);
-
         match code {
             "20000000" => {
                 let text = data
@@ -341,4 +461,40 @@ fn header_str(resp: &reqwest::Response, key: &str) -> Option<String> {
         .get(key)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_truncated_stream_is_an_error() {
+        let ok = "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\ndata: [DONE]\n";
+        assert_eq!(parse_openai_stream_text(ok).unwrap(), "你好");
+        let cut = "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n";
+        assert!(parse_openai_stream_text(cut).is_err());
+    }
+
+    #[test]
+    fn speech_prompt_puts_the_glossary_after_the_instructions() {
+        let mut s = Settings::default();
+        s.omni_prompt = "转写。".into();
+        assert_eq!(speech_prompt(&s, &[]), "转写。");
+        let d = crate::dictionary::parse("SQLite = circle light");
+        assert_eq!(
+            speech_prompt(&s, &d),
+            "转写。\n\n术语表：下面的词按这里的写法输出，即使语音识别听成了别的写法。\n- SQLite（可能被听成：circle light）"
+        );
+    }
+
+    #[test]
+    fn endpoints_follow_the_provider() {
+        let mut s = Settings::default();
+        s.transcribe_provider = "qwen35_omni_flash".into();
+        assert!(endpoint(&s).ends_with("/compatible-mode/v1/chat/completions"));
+        s.transcribe_provider = PROVIDER_AUDIO_LLM.into();
+        assert_eq!(endpoint(&s), "https://openrouter.ai/api/v1/chat/completions");
+        s.transcribe_provider = "volc_openspeech".into();
+        assert_eq!(endpoint(&s), SUBMIT_URL);
+    }
 }

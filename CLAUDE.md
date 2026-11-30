@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 这是什么
 
-VibeTalking —— 一个 Tauri 2 写的菜单栏 push-to-talk 听写工具,支持 macOS + Windows。按住全局快捷键(macOS 是 Fn,Windows 是右 Alt)说话,松开后通过字节 OpenSpeech 转写,自动粘到当前焦点的输入框。
+VibeTalking —— 一个 Tauri 2 写的菜单栏 push-to-talk 听写工具,支持 macOS + Windows。按住全局快捷键(macOS 是 Fn,Windows 是右 Alt)说话,松开后转写(默认百炼 Qwen3.5 Omni Flash,可选 Omni Plus、Qwen3 ASR Flash、OpenRouter 上的 Gemini 4 Argon、字节 OpenSpeech),按个人词典纠正、可选 LLM 润色,再自动粘到当前焦点的输入框。各转写方案和润色模型的实测在 [docs/benchmark.md](docs/benchmark.md)。
 
 仓库根目录还有一些不相关的 Python 脚本(`transcribe.py`、`format_*.py`、`*.m4a/.aac/.txt`)和 `old/`(已归档的 Swift 原型)。真正的 app 代码全在 `app/` 下。
 
@@ -26,7 +26,7 @@ cargo check --manifest-path app/src-tauri/Cargo.toml
 cargo build --manifest-path app/src-tauri/Cargo.toml --release
 ```
 
-没有自动化测试,验证靠跑应用试快捷键。
+`cargo test --lib` 跑词典、转写提示词和 refine 消息的单元测试(不调外部 API);快捷键、录音和粘贴仍要跑应用手测。
 
 ## 本地测试构建产物
 
@@ -68,7 +68,7 @@ open /Applications/VibeTalking.app
 
 ```
 ~/Library/Application Support/com.vibetalk.dictation/
-├── settings.json     # 字节 OpenSpeech 凭证 + 语言
+├── settings.json     # 后端选择与凭证、提示词、个人词典(dictionary)、代理(proxy_url)
 └── history.json      # 最近 500 条转写记录
 ```
 
@@ -109,7 +109,16 @@ gh api -X PUT /repos/<owner>/<repo>/actions/permissions/workflow \
 `hotkey::spawn_listener` 跑在一条独立线程上,往 `mpsc::UnboundedSender` 里推 `HotkeyEvent::{Pressed,Released}`。`lib.rs` 的 `spawn_event_loop` 又在自己的线程上消费这些事件:
 
 - **Pressed** → `Recorder::start()`,emit `recording-state=true` 给 webview,托盘图标换橙色
-- **Released** → `Recorder::stop()` 返回 `(wav_bytes, duration_ms)`。然后在 `tauri::async_runtime` 上:`transcribe::transcribe(&wav, settings)` 调字节 OpenSpeech → `inject::paste_text()` 写剪贴板 + 合成 ⌘V/Ctrl+V → `HistoryStore::add()` 持久化 → emit `history-updated` 让 popover 刷新
+- **Pressed** 同时 `net::warm()`:向本次要用的转写(和 refine)端点发 HEAD,用户说话时就把 TCP+TLS 连接建好
+- **Released** → `Recorder::stop()` 返回 `(wav_bytes, duration_ms)`。然后在 `tauri::async_runtime` 上:`transcribe::transcribe(&wav, &settings, &dict)` → `dictionary::apply_aliases` → 可选 `refine::refine(&raw, &settings, &dict)` 再 `apply_aliases` → `inject::paste_text()` 写剪贴板 + 合成 ⌘V/Ctrl+V → `HistoryStore::add()` 持久化 → emit `history-updated` 让 popover 刷新
+
+### 词典、请求格式和连接(2026-11-30,参考 sglang-omni/Voxt)
+
+- `dictionary.rs` 是纯函数(不碰网络和 Tauri,有单测):解析 `term = alias, alias`;转写用的术语表(全部词,上限 60 个、2000 字);refine 用的术语表(≤30 个整份进 system prompt,更多只把文本提到的放进 user 消息开头的 `<glossary>`);热词;别名替换;从纠正里提议词条;合并进词典。
+- 转写请求的格式是「指令 + 术语表在 user 消息开头,音频在最后」,不要改成「指令放 system、user 里只有音频」:那样 qwen3.5-omni-flash 会把念的话当成请求去回答(37 句里有 2 句直接写出了代码)。固定内容在前也是前缀缓存能命中的前提。
+- `net.rs` 持有全局唯一的 `reqwest::Client`(按 `proxy_url` 重建),所有请求共用连接池。不要再在请求函数里 `Client::builder()...build()`。
+- reqwest 开了 `macos-system-configuration`,在 macOS 上跟随系统代理;`proxy_url` 填 `direct` 时完全直连(百炼和 DeepSeek 都在国内,推荐),填地址时走该代理;OpenRouter 在国内必须经代理。
+- refine 默认 DeepSeek 官方 `deepseek-flash`,地址是 `api.deepseek.com` 时请求自动带 `thinking: disabled`(默认思考会慢一倍、改动更多)。
 
 跨线程状态用 `Arc<HistoryStore>` 和 `Arc<SettingsStore>` 传(内部各自包 `parking_lot::Mutex`),通过 `tauri::Manager` 注册,这样 `#[tauri::command]` 处理器能用 `tauri::State<'_, AppState>` 拿到。
 
@@ -128,7 +137,8 @@ gh api -X PUT /repos/<owner>/<repo>/actions/permissions/workflow \
 两份静态 HTML,各自有自己的 TS 入口:
 
 - `src/popover.html` + `popover.ts` —— 托盘下拉的 popover,显示录音状态 + 历史列表。监听 `recording-state`、`history-updated`、`popover-opened`;调用 `list_history`、`copy_history_item`、`delete_history_item`、`clear_history`、`open_settings_window`、`hide_popover`、`quit_app`
-- `src/settings.html` + `settings.ts` —— API 凭证表单。调用 `get_meta`、`save_settings`、`request_accessibility`
+- `src/settings.html` + `settings.ts` —— 后端、凭证、个人词典、网络代理。调用 `get_meta`、`save_settings`、`request_accessibility`
+- popover 每条历史有 ✎:改正后调 `correct_history_item`(返回建议词条),勾选后调 `add_dictionary_terms` 合并进词典
 
 `vite.config.ts` 把两个页面都声明为 input,输出到 `../dist`(也就是 `src/` 的同级,**不是** `src/dist/`),这样 Tauri 的 `frontendDist: "../dist"` 才能找到。
 
@@ -150,10 +160,11 @@ Retina + 多显示器下,`TrayIconEvent::Click.rect` 给的是物理坐标,而�
 
 ### API 凭证
 
-`config.rs` 里仍然 hard-code 了字节的默认值(APP_ID 等),但 `transcribe::transcribe` 现在接收一个运行时的 `Settings` 快照,所以用户在设置窗口里改的会覆盖这些常量。**不要**再写直接读 `config::APP_ID` 去发请求的代码,统一走 `SettingsStore::get()`。
+`config.rs` 里所有凭据的默认值都是空的(字节的 APP_ID / ACCESS_TOKEN 曾经明文写在这里,2026-07 清掉);凭据只来自用户的 settings.json 或环境变量。`transcribe::transcribe` 接收运行时的 `Settings` 快照,**不要**写直接读 `config::APP_ID` 去发请求的代码,统一走 `SettingsStore::get()`。仓库是公开的,任何 key、token 都不要写进代码或默认值。
 
 ## 需要保持的约定
 
 - 录音太短的阈值(`wav.len() < 4_000` 字节)是静默丢弃,不要把它当成错误塞进历史
 - `transcribe()` 的错误会作为一条 `error: Some(...)`、`text: String::new()` 的 history item 持久化,popover 里会渲染成红色
+- 个人词典里有私人人名,只存在用户本机的 settings.json;仓库代码和默认值里不要写任何真实人名(仓库是公开的)
 - 托盘图标:`tray-idle.png` 是黑色 + `icon_as_template(true)`,让 macOS 自动适配菜单栏色调。`tray-recording.png` 是橙色 #ff9500,**不能**作为 template(否则颜色会被吃掉)

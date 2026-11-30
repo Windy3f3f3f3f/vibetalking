@@ -34,9 +34,49 @@
             <option value="qwen35_omni_flash">Qwen3.5 Omni Flash</option>
             <option value="qwen35_omni_plus">Qwen3.5 Omni Plus</option>
             <option value="qwen3_asr_flash">Qwen3 ASR Flash</option>
+            <option value="audio_llm">Gemini 4 Argon（OpenRouter）</option>
             <option value="volc_openspeech">字节 OpenSpeech</option>
           </select>
         </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">个人词典</div>
+        <div class="row col">
+          <label>每行一个人名或术语；常被听错的写法写在等号后面，用逗号隔开</label>
+          <textarea id="dictionary" autocomplete="off" spellcheck="false" rows="10"
+            placeholder="SQLite = circle light&#10;李沐 = 李木, 李牧&#10;GRPO&#10;vLLM"></textarea>
+          <div class="hint">
+            词典会写进转写和 refine 的提示词，作为热词交给 Qwen3 ASR 和字节，并把结果里的「等号后面的写法」直接换成正确写法。
+            代码、路径和网址（带 / _ = ( ) : 这类符号的英文）不会被替换。在历史里点 ✎ 纠正一条转写，改动会自动提议加进词典。
+            不超过 30 个词时整份放进提示词；更多时 refine 只带这句话里提到的词。
+          </div>
+        </div>
+      </section>
+
+      <section class="card provider-card" id="prompt-card">
+        <div class="card-title">转写提示词</div>
+        <div class="row col">
+          <label>Omni / Gemini 转写时的指令（术语表会自动接在后面）</label>
+          <textarea id="omni_prompt" autocomplete="off" spellcheck="false" rows="5"></textarea>
+        </div>
+      </section>
+
+      <section class="card provider-card" id="audio-llm-card">
+        <div class="card-title">Gemini 4 Argon（OpenRouter）</div>
+        <div class="row col">
+          <label>API Key</label>
+          <input type="password" id="audio_llm_api_key" autocomplete="off" spellcheck="false" placeholder="留空则读 OPENROUTER_API_KEY 环境变量" />
+        </div>
+        <div class="row col">
+          <label>Base URL（任何收 input_audio 的 OpenAI 兼容接口）</label>
+          <input type="text" id="audio_llm_base_url" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="row col">
+          <label>Model</label>
+          <input type="text" id="audio_llm_model" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="hint">在国内要经代理：系统代理（Clash）会自动生效，也可以在下面「网络」里手填。</div>
       </section>
 
       <section class="card provider-card" id="qwen-card">
@@ -57,10 +97,6 @@
           <label>Qwen ASR Language</label>
           <input type="text" id="qwen_asr_language" autocomplete="off" spellcheck="false" placeholder="留空=自动/中英混说" />
         </div>
-        <div class="row col omni-row">
-          <label>Omni Prompt</label>
-          <textarea id="omni_prompt" autocomplete="off" spellcheck="false" rows="5"></textarea>
-        </div>
       </section>
 
       <section class="card">
@@ -70,8 +106,8 @@
           <input type="checkbox" id="refine_enabled" />
         </div>
         <div class="row col">
-          <label>API Key（AIHUBMIX）</label>
-          <input type="password" id="refine_api_key" autocomplete="off" spellcheck="false" placeholder="留空则读 AIHUBMIX_API_KEY 环境变量" />
+          <label>API Key（默认 DeepSeek 官方 API）</label>
+          <input type="password" id="refine_api_key" autocomplete="off" spellcheck="false" placeholder="留空则读 DEEPSEEK_API_KEY 环境变量（从程序坞启动的 app 读不到终端里的环境变量，建议直接填）" />
         </div>
         <div class="row col">
           <label>Base URL</label>
@@ -105,6 +141,14 @@
         <div class="row col">
           <label>Language</label>
           <input type="text" id="language" autocomplete="off" spellcheck="false" />
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">网络</div>
+        <div class="row col">
+          <label>代理（可选）</label>
+          <input type="text" id="proxy_url" autocomplete="off" spellcheck="false" placeholder="留空 = 跟随系统代理；填 direct = 完全直连；或填代理地址，如 http://127.0.0.1:7890" />
         </div>
       </section>
 

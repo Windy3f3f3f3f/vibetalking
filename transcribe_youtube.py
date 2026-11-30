@@ -4,8 +4,9 @@ import requests
 import json
 import time
 
-APP_ID = "7236214542"
-ACCESS_TOKEN = "MMTCwjoy_KAOIaYTY64ZpwPyEP0gV0N5"
+import os
+APP_ID = os.environ.get("BYTEDANCE_APP_ID", "")
+ACCESS_TOKEN = os.environ.get("BYTEDANCE_ACCESS_TOKEN", "")  # 2026-07-06 redact,从 env 读
 AUDIO_FILE = "/Users/wendy/pro/voice2text/youtube_video.m4a"
 OUTPUT_FILE = "/Users/wendy/pro/voice2text/youtube_video.txt"
 

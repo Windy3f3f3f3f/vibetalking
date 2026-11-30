@@ -18,6 +18,9 @@ pub struct HistoryItem {
     pub raw_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refine_error: Option<String>,
+    /// The text as transcribed, before the user corrected it in the history (the first correction's original).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrected_from: Option<String>,
 }
 
 pub struct HistoryStore {
@@ -60,6 +63,21 @@ impl HistoryStore {
 
     pub fn get(&self, id: &str) -> Option<HistoryItem> {
         self.items.lock().iter().find(|i| i.id == id).cloned()
+    }
+
+    /// Replace an item's text with the user's correction; returns the text it had before.
+    pub fn correct(&self, id: &str, text: &str) -> Result<String> {
+        let before = {
+            let mut items = self.items.lock();
+            let item = items.iter_mut().find(|i| i.id == id).ok_or_else(|| anyhow!("item not found"))?;
+            let before = std::mem::replace(&mut item.text, text.to_string());
+            if item.corrected_from.is_none() {
+                item.corrected_from = Some(before.clone());
+            }
+            before
+        };
+        self.persist()?;
+        Ok(before)
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
