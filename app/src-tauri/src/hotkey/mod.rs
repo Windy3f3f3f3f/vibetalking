@@ -1,6 +1,8 @@
 #[derive(Debug, Clone, Copy)]
 pub enum HotkeyEvent {
-    Pressed,
+    /// `review`: the review modifier (Option on macOS, Shift on Windows) was held: dictate into the review box
+    /// instead of pasting.
+    Pressed { review: bool },
     Released,
 }
 

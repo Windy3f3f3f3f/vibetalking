@@ -146,6 +146,20 @@
       </section>
 
       <section class="card">
+        <div class="card-title">审阅框与语料</div>
+        <div class="row">
+          <label for="review_auto_paste">审阅框里按回车后直接粘贴（不勾选则只复制）</label>
+          <input type="checkbox" id="review_auto_paste" />
+        </div>
+        <div class="hint">按住 Option + Fn（Windows：Shift + 右 Alt）说话时不直接粘贴，先弹出审阅框，改完按回车复制。历史弹窗里的「审阅」也打开它。</div>
+        <div class="row">
+          <label for="corpus_enabled">保存听写语料（含录音，默认关闭）</label>
+          <input type="checkbox" id="corpus_enabled" />
+        </div>
+        <div class="hint">开启后每次听写把录音和文字（原始转写、词典处理后的文字、最终文字）存在本机数据目录的 corpus/ 下，审阅和纠正也会追加记录。只在本机，不会上传；录音总量超过 2 GB 时删除最旧的。可以用作训练语料或评测集。</div>
+      </section>
+
+      <section class="card">
         <div class="card-title">网络</div>
         <div class="row col">
           <label>代理（可选）</label>

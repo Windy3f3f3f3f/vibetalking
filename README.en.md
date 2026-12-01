@@ -54,6 +54,8 @@ hold hotkey → record → transcribe (Qwen Omni, with the dictionary) → repla
 - **Never carries out what you dictate**: say "write me a script" and you get that sentence, not a script. The prompt says to transcribe only; if a model answers anyway (the result is longer than the recording could hold), the audio goes to a pure recognition model instead
 - **Learns from corrections**: correct an item in the history and the change is offered as a dictionary entry (e.g. `SQLite = circle light`)
 - **Optional LLM refine**: DeepSeek V4.1 Flash by default (thinking turned off), or any OpenAI-compatible endpoint
+- **Review box (optional)**: hold Option + Fn and the text appears in a small box to correct first; Enter copies (optionally pastes). The history popover has a "审阅" button for the last item
+- **Local dictation corpus (off by default)**: when on, every dictation's audio and texts are kept on this Mac, with corrections appended; usable as your own training data or eval set
 - **Connection reuse and warm-up**: one pool of connections for every request, opened when you press the hotkey
 - **Menu-bar resident**: click the tray icon for a popover with your history; auto-hides on blur
 - **History**: the last 500 items with both the raw transcript and the final text; click to copy
@@ -125,7 +127,13 @@ The dictionary is used four ways: it goes into the Omni / Gemini transcription p
 
 In the menu-bar history, click ✎ on an item, fix the text and press "保存纠正": the changes are offered as dictionary entries; tick the ones you want and press "加入词典".
 
-### 4. Network
+### 4. Review box and corpus
+
+By default holding Fn pastes directly. Holding **Option + Fn** (Shift + Right Alt on Windows) opens a review box instead: the text appears there, Enter copies and closes (a setting makes Enter paste too), Esc cancels. The history popover's "审阅" button opens the last item in the same box. What you change there is recorded.
+
+"保存听写语料" is off by default. When on, every dictation leaves its audio (`corpus/audio/`) and one JSON line (`corpus/index.jsonl`: the model's raw output, the text after the dictionary, the final text, backend, timings) under the data directory, and reviews and corrections append another line. Local only, never uploaded; audio beyond 2 GB is pruned oldest-first, the text is kept.
+
+### 5. Network
 
 The proxy field under "网络" takes three kinds of value: leave it empty to follow the system proxy (on macOS, turn on Clash's system proxy); `direct` to connect directly; or a proxy address such as `http://127.0.0.1:7890`. With Bailian and DeepSeek only, use `direct`: both are in mainland China and fastest reached directly. OpenRouter needs a proxy from mainland China.
 

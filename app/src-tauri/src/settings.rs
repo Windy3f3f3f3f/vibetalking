@@ -29,6 +29,10 @@ pub struct Settings {
     pub audio_llm_base_url: String,
     pub audio_llm_api_key: String,
     pub audio_llm_model: String,
+    /// Review box: after Enter, also paste into the app that had focus (default: copy only).
+    pub review_auto_paste: bool,
+    /// Keep every dictation (audio + texts) in `corpus/` as local training data. Off by default.
+    pub corpus_enabled: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +58,8 @@ impl Default for Settings {
             audio_llm_base_url: crate::config::AUDIO_LLM_BASE_URL.into(),
             audio_llm_api_key: String::new(),
             audio_llm_model: crate::config::AUDIO_LLM_MODEL.into(),
+            review_auto_paste: false,
+            corpus_enabled: false,
         }
     }
 }
@@ -98,6 +104,10 @@ impl SettingsStore {
 
     pub fn dictionary(&self) -> Vec<crate::dictionary::Term> {
         crate::dictionary::parse(&self.inner.read().dictionary)
+    }
+
+    pub fn data_dir(&self) -> std::path::PathBuf {
+        self.path.parent().map(|p| p.to_path_buf()).unwrap_or_default()
     }
 
     pub fn get(&self) -> Settings {

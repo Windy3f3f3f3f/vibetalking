@@ -300,6 +300,13 @@ document.getElementById("clear")!.addEventListener("click", async () => {
   await refresh();
 });
 
+document.getElementById("review")!.addEventListener("click", async () => {
+  const items = await invoke<HistoryItem[]>("list_history");
+  const last = items.find((x) => !x.error && x.text);
+  if (last) await invoke("review_item", { id: last.id });
+  await invoke("hide_popover");
+});
+
 document.getElementById("settings")!.addEventListener("click", async () => {
   await invoke("open_settings_window");
   await invoke("hide_popover");

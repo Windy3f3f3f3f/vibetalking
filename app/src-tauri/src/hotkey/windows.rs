@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use tokio::sync::mpsc::UnboundedSender;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_RMENU;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RMENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
     UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN,
@@ -25,7 +25,8 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 let was = PRESSED.swap(true, Ordering::SeqCst);
                 if !was {
                     if let Some(tx) = SENDER.get() {
-                        let _ = tx.send(HotkeyEvent::Pressed);
+                        let shift = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } as u16 & 0x8000 != 0;
+                        let _ = tx.send(HotkeyEvent::Pressed { review: shift });
                     }
                 }
             } else if is_up {

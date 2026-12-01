@@ -2,10 +2,14 @@ use super::HotkeyEvent;
 use tokio::sync::mpsc::UnboundedSender;
 
 pub fn spawn_listener(tx: UnboundedSender<HotkeyEvent>) {
-    std::thread::spawn(move || {
-        if let Err(e) = run_tap(tx) {
-            log::error!("fn listener crashed: {}", e);
+    std::thread::spawn(move || loop {
+        // Without Accessibility permission the tap cannot be created; keep trying, so granting the permission
+        // (which may happen after launch, or after an update asks for it again) starts listening without a restart.
+        match run_tap(tx.clone()) {
+            Ok(()) => log::warn!("fn listener stopped, restarting"),
+            Err(e) => log::warn!("fn listener unavailable ({}), retrying in 2 s", e),
         }
+        std::thread::sleep(std::time::Duration::from_secs(2));
     });
 }
 
@@ -49,7 +53,9 @@ fn run_tap(tx: UnboundedSender<HotkeyEvent>) -> anyhow::Result<()> {
             };
             let was = prev_cb.swap(fn_pressed, Ordering::SeqCst);
             if fn_pressed && !was {
-                let _ = tx_cb.send(HotkeyEvent::Pressed);
+                // Option held with Fn: dictate into the review box instead of pasting (checked at press time)
+                let review = flags.contains(CGEventFlags::CGEventFlagAlternate);
+                let _ = tx_cb.send(HotkeyEvent::Pressed { review });
             } else if !fn_pressed && was {
                 let _ = tx_cb.send(HotkeyEvent::Released);
             }

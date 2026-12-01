@@ -145,6 +145,21 @@ fn resample_linear(input: &[i16], src_rate: u32, dst_rate: u32) -> Vec<i16> {
     out
 }
 
+/// Whether a 16-bit mono WAV holds (near) silence: the loudest sample below `threshold`. Microphone permission
+/// lost after an update gives such recordings; sending them to a model makes it echo its prompt (2026-12-01: the
+/// glossary came back as the transcript, six times).
+pub fn is_silent(wav: &[u8], threshold: i16) -> bool {
+    if wav.len() <= 44 {
+        return true;
+    }
+    wav[44..]
+        .chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
+        .max()
+        .map(|peak| peak < threshold as u16)
+        .unwrap_or(true)
+}
+
 /// Build a PCM WAV (16-bit little-endian mono) with 44-byte RIFF header.
 fn build_wav(pcm: &[i16], sample_rate: u32) -> Vec<u8> {
     let channels: u16 = 1;
@@ -172,4 +187,25 @@ fn build_wav(pcm: &[i16], sample_rate: u32) -> Vec<u8> {
         out.extend_from_slice(&s.to_le_bytes());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav(samples: &[i16]) -> Vec<u8> {
+        let mut v = vec![0u8; 44];
+        for s in samples {
+            v.extend_from_slice(&s.to_le_bytes());
+        }
+        v
+    }
+
+    #[test]
+    fn silence_is_told_from_speech() {
+        assert!(is_silent(&wav(&[0; 1600]), 300));
+        assert!(is_silent(&wav(&[100, -200, 150]), 300));
+        assert!(!is_silent(&wav(&[0, 0, 1200, -300]), 300));
+        assert!(is_silent(&[], 300));
+    }
 }
