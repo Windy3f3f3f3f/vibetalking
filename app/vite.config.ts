@@ -10,6 +10,7 @@ export default defineConfig({
         popover: resolve(__dirname, "src/popover.html"),
         settings: resolve(__dirname, "src/settings.html"),
         review: resolve(__dirname, "src/review.html"),
+        indicator: resolve(__dirname, "src/indicator.html"),
       },
     },
     outDir: "../dist",

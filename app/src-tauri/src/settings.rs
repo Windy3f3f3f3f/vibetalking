@@ -33,6 +33,8 @@ pub struct Settings {
     pub review_auto_paste: bool,
     /// Keep every dictation (audio + texts) in `corpus/` as local training data. Off by default.
     pub corpus_enabled: bool,
+    /// While recording, show an animated pill at the text caret (indicator.rs). On by default.
+    pub show_indicator: bool,
 }
 
 impl Default for Settings {
@@ -60,6 +62,7 @@ impl Default for Settings {
             audio_llm_model: crate::config::AUDIO_LLM_MODEL.into(),
             review_auto_paste: false,
             corpus_enabled: false,
+            show_indicator: true,
         }
     }
 }

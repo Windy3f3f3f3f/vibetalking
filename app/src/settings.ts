@@ -24,6 +24,7 @@ interface Settings {
   audio_llm_model: string;
   review_auto_paste: boolean;
   corpus_enabled: boolean;
+  show_indicator: boolean;
 }
 
 interface Defaults {
@@ -83,6 +84,7 @@ async function load() {
   ($("proxy_url") as HTMLInputElement).value = meta.settings.proxy_url ?? "";
   ($("review_auto_paste") as HTMLInputElement).checked = meta.settings.review_auto_paste ?? false;
   ($("corpus_enabled") as HTMLInputElement).checked = meta.settings.corpus_enabled ?? false;
+  ($("show_indicator") as HTMLInputElement).checked = meta.settings.show_indicator ?? true;
   ($("audio_llm_api_key") as HTMLInputElement).value = meta.settings.audio_llm_api_key ?? "";
   ($("audio_llm_base_url") as HTMLInputElement).value =
     meta.settings.audio_llm_base_url || meta.defaults.audio_llm_base_url;
@@ -162,6 +164,7 @@ $("save").addEventListener("click", async () => {
     audio_llm_model: ($("audio_llm_model") as HTMLInputElement).value.trim(),
     review_auto_paste: ($("review_auto_paste") as HTMLInputElement).checked,
     corpus_enabled: ($("corpus_enabled") as HTMLInputElement).checked,
+    show_indicator: ($("show_indicator") as HTMLInputElement).checked,
   };
   const status = $("save-status");
   try {
