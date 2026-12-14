@@ -1,0 +1,84 @@
+/* The recording indicator (indicator.html): a 64×26 pill. Recording = pulsing red dot + moving bars;
+   processing = three bouncing dots. The window is transparent: only the pill is drawn. */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.pill {
+  box-sizing: border-box;
+  width: 64px;
+  height: 26px;
+  border-radius: 13px;
+  background: rgba(20, 20, 20, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ff453a;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.bars {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+}
+.bars i {
+  display: block;
+  width: 3px;
+  height: 100%;
+  border-radius: 1.5px;
+  background: #fff;
+  animation: bar 0.9s ease-in-out infinite;
+}
+.bars i:nth-child(2) { animation-delay: -0.15s; }
+.bars i:nth-child(3) { animation-delay: -0.45s; }
+.bars i:nth-child(4) { animation-delay: -0.3s; }
+.bars i:nth-child(5) { animation-delay: -0.6s; }
+.bars i:nth-child(6) { animation-delay: -0.75s; }
+
+.wait {
+  display: none;
+  gap: 5px;
+}
+.wait i {
+  display: block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.9);
+  animation: bounce 0.9s ease-in-out infinite;
+}
+.wait i:nth-child(2) { animation-delay: 0.15s; }
+.wait i:nth-child(3) { animation-delay: 0.3s; }
+
+.processing .dot,
+.processing .bars { display: none; }
+.processing .wait { display: flex; }
+
+@keyframes pulse {
+  0%, 100% { transform: scale(0.85); box-shadow: 0 0 0 0 rgba(255, 69, 58, 0.5); }
+  50% { transform: scale(1.1); box-shadow: 0 0 0 4px rgba(255, 69, 58, 0); }
+}
+@keyframes bar {
+  0%, 100% { transform: scaleY(0.25); }
+  50% { transform: scaleY(1); }
+}
+@keyframes bounce {
+  0%, 60%, 100% { transform: translateY(0); }
+  30% { transform: translateY(-3px); }
+}

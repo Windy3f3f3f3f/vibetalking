@@ -3,6 +3,7 @@ mod corpus;
 mod dictionary;
 mod history;
 mod hotkey;
+mod indicator;
 mod inject;
 mod net;
 mod recorder;
@@ -334,6 +335,7 @@ pub fn run() {
             set_accessory_activation_policy();
 
             build_popover_window(app.handle())?;
+            indicator::build(app.handle())?;
 
             // Right-click menu fallback
             let settings_item =
@@ -457,6 +459,7 @@ fn spawn_event_loop(
                         log::error!("start recording failed: {}", e);
                         set_tray_state(&app, false);
                         let _ = app.emit("recording-state", false);
+                        indicator::hide(&app);
                         add_error_history(
                             &history,
                             &app,
@@ -464,6 +467,10 @@ fn spawn_event_loop(
                             format!("start recording failed: {}", e),
                         );
                         continue;
+                    }
+                    // after the recorder started: finding the caret must not delay the first words
+                    if settings.get().show_indicator {
+                        indicator::show_recording(&app);
                     }
                 }
                 HotkeyEvent::Released => {
@@ -477,6 +484,7 @@ fn spawn_event_loop(
                         Ok(v) => v,
                         Err(e) => {
                             log::error!("stop: {}", e);
+                            indicator::hide(&app);
                             add_error_history(
                                 &history,
                                 &app,
@@ -488,10 +496,12 @@ fn spawn_event_loop(
                     };
                     if wav.len() < 4_000 {
                         log::warn!("recording too short ({} bytes), skipping", wav.len());
+                        indicator::hide(&app);
                         continue;
                     }
                     if recorder::is_silent(&wav, 300) {
                         log::warn!("recording is silent; microphone permission?");
+                        indicator::hide(&app);
                         add_error_history(&history, &app, duration_ms,
                             "没有录到声音。检查「系统设置 → 隐私与安全性 → 麦克风」里 VibeTalking 是否被允许。".into());
                         continue;
@@ -502,6 +512,7 @@ fn spawn_event_loop(
                     let data_dir = settings.data_dir();
                     let snap = settings.get();
                     let dict = dictionary::parse(&snap.dictionary);
+                    indicator::show_processing(&app);
                     tauri::async_runtime::spawn(async move {
                         let _ = app_h.emit("processing-state", true);
                         let t0 = Instant::now();
@@ -554,6 +565,7 @@ fn spawn_event_loop(
                                         log::error!("corpus write failed: {}", e);
                                     }
                                 }
+                                indicator::hide(&app_h);
                                 if review_mode {
                                     // the box shows the text; Enter copies it (and pastes, if configured)
                                     show_review(&app_h, &review, ReviewPending {
@@ -591,6 +603,7 @@ fn spawn_event_loop(
                                 let _ = app_h.emit("history-updated", ());
                             }
                         }
+                        indicator::hide(&app_h);
                         let _ = app_h.emit("processing-state", false);
                     });
                 }

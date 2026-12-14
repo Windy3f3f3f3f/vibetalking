@@ -108,7 +108,7 @@ gh api -X PUT /repos/<owner>/<repo>/actions/permissions/workflow \
 
 `hotkey::spawn_listener` 跑在一条独立线程上,往 `mpsc::UnboundedSender` 里推 `HotkeyEvent::Pressed { review }` / `Released`(`review` = 按下时是否按着审阅修饰键:macOS 的 Option、Windows 的 Shift)。`lib.rs` 的 `spawn_event_loop` 又在自己的线程上消费这些事件:
 
-- **Pressed { review }** → 记住 `review`(整轮有效),`Recorder::start()`,emit `recording-state=true` 给 webview,托盘图标换橙色
+- **Pressed { review }** → 记住 `review`(整轮有效),`Recorder::start()`,emit `recording-state=true` 给 webview,托盘图标换橙色;录音开始后(设置 `show_indicator`,默认开)`indicator::show_recording` 在输入位置显示录音提示
 - **Pressed** 同时 `net::warm()`:向本次要用的转写(和 refine)端点发 HEAD,用户说话时就把 TCP+TLS 连接建好
 - **Released** → `Recorder::stop()` 返回 `(wav_bytes, duration_ms)`。然后在 `tauri::async_runtime` 上:`transcribe::transcribe(&wav, &settings, &dict)` → `dictionary::apply_aliases` → 可选 `refine::refine(&raw, &settings, &dict)` 再 `apply_aliases` → 语料开启时 `corpus::save_take` → 审阅模式下 `show_review()` 弹框,否则 `inject::paste_text()` 写剪贴板 + 合成 ⌘V/Ctrl+V → `HistoryStore::add()` 持久化 → emit `history-updated` 让 popover 刷新
 
@@ -125,25 +125,27 @@ gh api -X PUT /repos/<owner>/<repo>/actions/permissions/workflow \
 
 ### 平台分支(共享 ~77%)
 
-只有两个模块带 `#[cfg(target_os = ...)]`:
+带 `#[cfg(target_os = ...)]` 的地方:
 
 - `hotkey/macos.rs` —— CGEventTap 监听 Fn 键;同时通过 `AXIsProcessTrustedWithOptions` 把关辅助功能权限。macOS 的 Fn/Globe 可能会触发系统“切换输入法”,所以这里不能用纯 `ListenOnly` 长期放行;要用可拦截 tap,并对 Fn/Globe 事件 `Drop`,否则会出现第一次能录音、后续 Fn 变成切输入法的问题。
 - `hotkey/windows.rs` —— `WH_KEYBOARD_LL` 低层 hook 监听 `VK_RMENU`。静态 sender 用 `OnceLock<UnboundedSender>`(**不要**用 `static mut`)。windows crate 0.58 下 `HMODULE` 要显式包成 `HINSTANCE(hmod.0)`
 - `inject::synthesize_paste` —— macOS 用 `CGEventPost(⌘V)`,Windows 用 `SendInput(Ctrl+V)`
+- `indicator::locate` —— macOS 用辅助功能 API 取焦点输入框的文字光标(`AXSelectedTextRange` + `AXBoundsForRange`,取不到用输入框的 `AXPosition`/`AXSize`),并对前台 app 设一次 `AXManualAccessibility`(Chromium/Electron 才会暴露输入框);其它平台返回 None,提示跟着鼠标
 
 其它(cpal 录音、reqwest HTTP、arboard 剪贴板、UI)都是共享的。
 
 ### 前端(无框架)
 
-三份静态 HTML,各自有自己的 TS 入口:
+四份静态 HTML,各自有自己的 TS 入口:
 
 - `src/popover.html` + `popover.ts` —— 托盘下拉的 popover,显示录音状态 + 历史列表。监听 `recording-state`、`history-updated`、`popover-opened`;调用 `list_history`、`copy_history_item`、`delete_history_item`、`clear_history`、`open_settings_window`、`hide_popover`、`quit_app`
 - `src/settings.html` + `settings.ts` —— 后端、凭证、个人词典、网络代理。调用 `get_meta`、`save_settings`、`request_accessibility`
 - popover 每条历史有 ✎:改正后调 `correct_history_item`(返回建议词条),勾选后调 `add_dictionary_terms` 合并进词典;底部「审阅」调 `review_item` 打开审阅框
 - `src/review.html` + `review.ts` —— 审阅框。加载时调 `review_ready` 取要显示的内容(Rust 侧 `AppState.review` 里存 pending),回车调 `review_confirm`(复制、记录改动、关闭,可配置自动粘贴),Esc 调 `review_cancel`;窗口复用,再次打开时 Rust 发 `review-open` 让它重新取内容
+- `src/indicator.html` + `indicator.ts` + `indicator.css` —— 录音提示(64×26 的药丸):录音时红点 + 波形,松开后三个点,粘贴前隐藏。只画动画,模式来自 Rust 发的 `indicator-mode`(`recording` / `processing`)。窗口在启动时建好并隐藏,`focusable(false)` + 忽略鼠标,所以显示时不抢焦点,粘贴仍然落在原来的输入框;位置在 Rust 侧(`indicator.rs`)算:光标右侧 → 输入框右端 → 鼠标旁
 - `corpus.rs` —— 本机听写语料(默认关闭):`corpus/index.jsonl` 每行一个 JSON(`take` / `edit` / `audio`),录音在 `corpus/audio/`,超过 2 GB 按最旧删除;`model_label()` 把设置映射成语料里记的型号名
 
-`vite.config.ts` 把三个页面都声明为 input,输出到 `../dist`(也就是 `src/` 的同级,**不是** `src/dist/`),这样 Tauri 的 `frontendDist: "../dist"` 才能找到。
+`vite.config.ts` 把四个页面都声明为 input,输出到 `../dist`(也就是 `src/` 的同级,**不是** `src/dist/`),这样 Tauri 的 `frontendDist: "../dist"` 才能找到。
 
 ### Popover 定位(macOS 坑)
 
